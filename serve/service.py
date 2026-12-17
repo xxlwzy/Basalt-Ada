@@ -773,6 +773,8 @@ class Service:
             return
         with self.fifo:
             self.ensure_loaded()
+            # A slow startup must not consume the idle grace period before the first turn.
+            self.last_request_at = time.time()
 
     def wait_load(self):
         """Hold the caller until a running load or wake ends, on the same fifo as a request; raises the load's error."""

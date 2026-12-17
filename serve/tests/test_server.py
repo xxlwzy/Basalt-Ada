@@ -2973,6 +2973,20 @@ class SharingTheGpu(unittest.TestCase):
         self.assertEqual(self.req("/load", {}), (200, {"status": "loaded"}))
         self.assertEqual(self.engine.starts, 1)
 
+    def test_slow_load_gets_the_full_idle_period_after_ready(self):
+        self.svc.unload()
+        restart = self.engine.restart
+        with mock.patch("serve.service.time", wraps=time) as clock:
+            def slow_start():
+                clock.time.return_value = 120
+                restart()
+            clock.time.return_value = 100
+            with mock.patch.object(self.engine, "restart", side_effect=slow_start):
+                self.svc.load()
+            self.assertEqual(self.svc.unload(idle_for=10), "busy")
+            clock.time.return_value = 130
+            self.assertEqual(self.svc.unload(idle_for=10), "unloaded")
+
     def test_unload_refused_while_a_request_runs(self):
         with self.svc.fifo:
             self.assertEqual(self.svc.unload(), "busy")
