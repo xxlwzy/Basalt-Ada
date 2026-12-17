@@ -13,6 +13,7 @@ namespace basalt::models::qwen4exp::generate {
 // Startup phases keep their resources on the stack until the following phases return.
 // This view borrows those resources without changing their construction or destruction order.
 struct Context {
+    bool cached_start = false;
     // The start's one pass: the phases decide and allocate, and queue every byte they place in `reads`; the last of them
     // (prompt_split) places the plan, then runs `after` in order: what needs the bytes landed (checks, forms made from them).
     basalt::core::LoadPlan* reads = nullptr;

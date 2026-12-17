@@ -307,7 +307,8 @@ struct Loader::Impl {
     std::atomic<uint64_t> buffered_bytes{0};   // bytes that were read the ordinary way after all
     std::vector<std::map<int, DevState>> streams;   // per worker, its copy stream on each device it wrote to
 
-    explicit Impl(int t) : threads(std::max(1, t)), streams((size_t) std::max(1, t)) {}
+    const bool cached;
+    Impl(int t, Reads reads) : threads(std::max(1, t)), streams((size_t) std::max(1, t)), cached(reads == Reads::Cached) {}
 
     // worker `wi`'s stream on device `d`, made on first use
     DevState* stream(int wi, int d) {
@@ -413,11 +414,11 @@ struct Loader::Impl {
         if (it == files.end()) {
             FileHandle f;
             if (file.fd >= 0) {
-                f.direct = platform::open_unbuffered(file.fd);
+                if (!cached) f.direct = platform::open_unbuffered(file.fd);
                 f.buffered = file.fd;
                 f.owns_buffered = false;
             } else {
-                f.direct = platform::open_unbuffered(file.path);
+                if (!cached) f.direct = platform::open_unbuffered(file.path);
                 f.buffered = platform::open_fd_utf8(file.path);
             }
             if (f.direct < 0 && f.buffered < 0) {
@@ -432,7 +433,7 @@ struct Loader::Impl {
     }
 };
 
-Loader::Loader(int threads) : impl_(new Impl(threads)) {}
+Loader::Loader(int threads, Reads reads) : impl_(new Impl(threads, reads)) {}
 
 bool Loader::prepare(const std::vector<int>& devices, std::string& err) {
     int prev = 0;
@@ -632,7 +633,8 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     // longer than the plan's order would, while the cards' share still completes sooner than in that order.  RAM reads
     // queued after every card read (a RAM copy planned after the cards) wait for the cards.
     constexpr int kRamFirst = 3;
-    const size_t early_end = device_tasks + early_ram;
+    // A cached host read need not wait for the last device transfer.
+    const size_t early_end = m.cached ? rounds[0].size() : device_tasks + early_ram;
     auto take_ram = [&](bool early_only) -> size_t {   // the next RAM task, or none (rounds[0].size())
         size_t i = ram_next.load();
         for (;;) {

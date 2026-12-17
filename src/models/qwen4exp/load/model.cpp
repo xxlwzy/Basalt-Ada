@@ -3,6 +3,8 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/platform/file.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -51,7 +53,13 @@ int model(Context& context) {
     }
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;
-    basalt::core::Loader loader;
+    // Limit reuse to an explicitly requested, pageable CPU copy. Pinned loads
+    // must not compete with a second copy of the same weights in the file cache.
+    context.cached_start = basalt::platform::kCachePageableLoads && o.serve && shape_index() == kA3bShape &&
+                           o.resident_cpu_explicit && !o.resident_pin && o.gpus.cards.size() == 1;
+    using Loader = basalt::core::Loader;
+    Loader loader(8, context.cached_start ? Loader::Reads::Cached : Loader::Reads::Direct);
+    if (context.cached_start) basalt::log::info("basalt generate", "pageable startup: cached model reads");
     {   // its copy streams on the cards whose weights are read before their caches are sized (the main card, a layer
         // split's stages), before anything is sized there; a tier card's come with its experts, after its slots are sized
         std::vector<int> devices;

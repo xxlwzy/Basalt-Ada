@@ -145,7 +145,7 @@ int vision(Context& context) {
     }
 
     // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
-    // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
+    // and one encode run in a full-size temporary region (the product library loads its kernels on first use), all
     // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
     basalt::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
@@ -165,7 +165,10 @@ int vision(Context& context) {
             basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
             return 1;
         }
-        const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
+        // Keep the maximum arena and launch the encoder, but use fewer tiles
+        // for kernel initialization. User images still use their own geometry.
+        const int side = context.cached_start ? 512 : 2048;
+        const basalt::vision::Image gray{side, side, std::vector<uint8_t>((size_t) side * side * 3, 128)};
         const basalt::vision::Geometry geo = vision_geometry();
         const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
         std::vector<float> planar, patches, out;

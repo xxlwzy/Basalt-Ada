@@ -21,6 +21,13 @@
 
 namespace basalt::platform {
 
+// Buffered overlapped reads can reuse clean model pages after the engine process exits.
+#if defined(_WIN32)
+inline constexpr bool kCachePageableLoads = true;
+#else
+inline constexpr bool kCachePageableLoads = false;
+#endif
+
 #if defined(_WIN32)
 /// UTF-8 to UTF-16, the conversion every path open here goes through. An empty string converts to an empty one.
 /// Bytes that are not valid UTF-8 become the replacement character rather than an error, so a name that came from

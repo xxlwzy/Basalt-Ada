@@ -113,7 +113,8 @@ class Loader {
 public:
     static constexpr uint64_t kChunk = 16ull << 20;   ///< what a thread reads at once
 
-    explicit Loader(int threads = 8);
+    enum class Reads { Direct, Cached };
+    explicit Loader(int threads = 8, Reads reads = Reads::Direct);
     ~Loader();
     /// Makes its copy streams on `devices` now, which it keeps until it is destroyed: a start prepares its loader before
     /// it sizes anything from the free memory, so what the streams take on a card is not the caches'.  -1: the calling
