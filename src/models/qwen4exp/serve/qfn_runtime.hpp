@@ -120,7 +120,7 @@ struct Context {
 };
 
 // Serves until QUIT or stdin closes; returns the process exit code.
-int run(Context& context);
+int run(Context& context, const std::function<void()>& wait_for_view);
 
 }  // namespace serve
 }  // namespace basalt::models::qwen4exp

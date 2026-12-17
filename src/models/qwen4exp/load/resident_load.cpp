@@ -117,8 +117,12 @@ int resident_load(Context& context) {
         if (o.serve) basalt::platform::stop_memory_watchdog();
         bool resident_ok = src.plan_cache_complement(*context.reads, xcache, err, o.resident_pin, gpu_only, lend_from,
                                                      resident_headroom, plan_budget, &rank, false, context.cached_start);
-        if (resident_ok && src.full_view())
+        if (resident_ok && src.full_view()) {
+            // The immutable view is already readable. Allow the OS hint to overlap
+            // graph capture, but never pass an unfinished hint to the first request.
             prefetch = std::async(std::launch::async, [&src] { src.prefetch_view(); });
+            context.wait_for_view = [&prefetch] { prefetch.get(); };
+        }
         std::string whole_err;
         if (!resident_ok && o.resident_soft) {
             whole_err = err;
@@ -149,7 +153,6 @@ int resident_load(Context& context) {
         if (resident_ok) {
             // the copy is registered with the driver once the pass has filled it, and what it pinned then sizes the loans
             context.after->push_back([&](std::string& e) {
-                if (prefetch.valid()) prefetch.get();
                 if (!src.finish_complement(context.loader->unbuffered(), e)) return false;
                 if (o.serve) basalt::platform::watch_resident_ram(true, src.resident_bytes());
                 basalt::log::info("basalt generate", "resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "

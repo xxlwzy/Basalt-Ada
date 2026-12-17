@@ -149,6 +149,7 @@ int dispatch(Context& context) {
     if (!o.serve && !g.dense()) report_expert_tiers();
     if (o.serve) {
         // read before the declaration below: inside its initializer `context` names the serve context itself
+        const auto& wait_for_view = context.wait_for_view;
         const uint64_t window_arena_planned = context.window_arena_planned;
         basalt::models::qwen4exp::serve::Context context{
             .o = o,
@@ -226,7 +227,7 @@ int dispatch(Context& context) {
             .tier_spill = tier_spill,
             .report_expert_tiers = report_expert_tiers,
         };
-        return basalt::models::qwen4exp::serve::run(context);
+        return basalt::models::qwen4exp::serve::run(context, wait_for_view);
     }
 
 

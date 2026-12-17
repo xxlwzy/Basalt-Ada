@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/qfn_commands.cpp - the protocol commands that reach Flash-Next's tiers.
 #include "basalt/core/gpu_mem_info.hpp"
+#include <chrono>
 #include "basalt/program/qwen_forms.hpp"
 #include "models/qwen4exp/adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -243,9 +244,17 @@ int QfnEngine::init() {
     return init_slots();   // (it reads what the tiers and the windows set: the adaptive tier, the window width)
 }
 
-int run(Context& context) {
+int run(Context& context, const std::function<void()>& wait_for_view) {
     QfnEngine engine(context);
+    const auto start = std::chrono::steady_clock::now();
     if (const int code = engine.init()) return code;
+    if (wait_for_view) {
+        const auto ready = std::chrono::steady_clock::now();
+        wait_for_view();
+        basalt::log::info("basalt serve", "engine init %.0f ms, remaining expert prefetch %.0f ms",
+                          std::chrono::duration<double, std::milli>(ready - start).count(),
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ready).count());
+    }
     return engine.serve();
 }
 

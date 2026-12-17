@@ -25,8 +25,7 @@ namespace {
 // Resolves the registered adapter for the pack at `path`. When `quiet` is true, errors leave `adapter` null without
 // logging (used when `-h`/`--help` also appears in argv and may be a help request rather than a flag value).
 std::optional<int> resolve_adapter(const std::string& path, const model::ModelAdapter*& adapter,
-                                   program::PackIdentity& identity, bool quiet = false) {
-    basalt::core::ModelFile file;
+                                   program::PackIdentity& identity, basalt::core::ModelFile& file, bool quiet = false) {
     std::string err;
     if (!file.open(path, err) || !file.load_meta(err)) {
         if (quiet) return std::nullopt;
@@ -48,7 +47,7 @@ std::optional<int> resolve_adapter(const std::string& path, const model::ModelAd
 
 // The architecture named in the file --model gives; empty without one. An exit code when it cannot be used.
 std::optional<int> find_model(int argc, char** argv, const model::ModelAdapter*& adapter,
-                              program::PackIdentity& identity) {
+                              program::PackIdentity& identity, basalt::core::ModelFile& file) {
     std::string path;
     bool saw_help = false;
     for (int i = 1; i < argc; ++i) {
@@ -60,16 +59,15 @@ std::optional<int> find_model(int argc, char** argv, const model::ModelAdapter*&
         }
     }
     if (path.empty()) return std::nullopt;
-    return resolve_adapter(path, adapter, identity, saw_help);
+    return resolve_adapter(path, adapter, identity, file, saw_help);
 }
 
 // What the flags left unset: each id is the pack's own token.
-void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
-    basalt::core::ModelFile file;
+void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o, const basalt::core::ModelFile& file) {
     std::string err;
     std::vector<uint8_t> text;
     basalt::core::Json vocab;
-    if (!file.open(o.model, err) || !file.load_meta(err) || !basalt::core::read_range(file.range("tokenizer/vocab.json"), text, err) ||
+    if (!basalt::core::read_range(file.range("tokenizer/vocab.json"), text, err) ||
         !basalt::core::parse_json((const char*) text.data(), text.size(), vocab, err)) {
         basalt::log::warn("basalt", "the pack's vocabulary cannot be read (%s): no end-of-turn or turn token", err.c_str());
         return;
@@ -131,7 +129,10 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     const bool module_loading_set = std::getenv("CUDA_MODULE_LOADING") != nullptr;
     if (!module_loading_set) basalt::platform::set_env("CUDA_MODULE_LOADING", "LAZY");
     program::PackIdentity identity;
-    if (const auto code = find_model(argc, argv, adapter, identity)) return *code;
+    // Resolve the pack once per invocation. Token IDs and grammar forms must
+    // come from the same section table as the selected adapter.
+    basalt::core::ModelFile file;
+    if (const auto code = find_model(argc, argv, adapter, identity, file)) return *code;
     auto fill_adapter_meta = [&](CommonOptions& opts) {
         opts.arch = adapter->arch();
         opts.model_name = identity.known ? identity.model : "";   // empty: the bench writes no community row
@@ -144,7 +145,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     if (const auto code = parse_options(argc, argv, *out, adapter)) return *code;
     // If another flag masked --model during the pre-scan, resolve now and re-parse into the adapter's options object.
     if (adapter == nullptr && !out->model.empty()) {
-        if (const auto code = resolve_adapter(out->model, adapter, identity)) return *code;
+        if (const auto code = resolve_adapter(out->model, adapter, identity, file)) return *code;
         out = adapter->make_options();
         fill_adapter_meta(*out);
         if (const auto code = parse_options(argc, argv, *out, adapter)) return *code;
@@ -152,15 +153,16 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     CommonOptions& o = *out;
     if (adapter != nullptr) {
         if (o.gpu_plan) o.plan_spec = adapter->planned_spec(o);
-        pack_tokens(*adapter, o);
+        std::string ferr;
+        const bool file_ok = !o.model.empty() &&
+                             (file.path() == o.model || (file.open(o.model, ferr) && file.load_meta(ferr)));
+        if (file_ok) pack_tokens(*adapter, o, file);
+        else basalt::log::warn("basalt", "the pack's vocabulary cannot be read (%s)", ferr.c_str());
         // nothing would end a reply
         if (o.eos_ids.empty() && o.generates && !o.gpu_plan && (o.serve || (o.max_new > 0 && o.stop_eos))) {
             basalt::log::error("basalt", "this pack names no end-of-text token: give --eos-ids");
             return 2;
         }
-        basalt::core::ModelFile file;
-        std::string ferr;
-        const bool file_ok = !o.model.empty() && file.open(o.model, ferr) && file.load_meta(ferr);
         basalt::program::grammar::set_tool_form(file_ok ? adapter->tool_form(file) : adapter->tool_form());
         basalt::program::grammar::set_reply_form(file_ok ? adapter->reply_form(file) : adapter->reply_form());
     }
