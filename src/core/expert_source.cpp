@@ -985,7 +985,7 @@ bool FileExpertSource::plan_cache_complement(
     LoadPlan& load_plan, const ExpertCache& cache, std::string& err, bool pin,
     const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs, int64_t lend_from_slot,
     uint64_t headroom_bytes, uint64_t budget_bytes, const std::vector<std::pair<int32_t, int32_t>>* rank,
-    bool allow_empty) {
+    bool allow_empty, bool allow_full_view) {
     err.clear();
     headroom_bytes = std::max(headroom_bytes, platform::ram_reserve());   // never lock into the reserve
     const bool budgeted = budget_bytes > 0;   // (a budget clamped to a room of 0 still ranks: it keeps none)
@@ -1192,6 +1192,23 @@ bool FileExpertSource::plan_cache_complement(
             err = message;
             return false;
         }
+    }
+    // A complete read-only home for every expert, including the ones on the GPU.
+    // Evicting a GPU slot never needs a write-back when its bytes are still here.
+    if (allow_full_view && !pin && !budgeted && additional_gpu_pairs.empty() && bytes > 0 &&
+        mapped_bytes_ <= budget && !direct_decode_active()) {
+        for (int64_t l = 0; l < n_layers_; ++l)
+            for (int64_t e = 0; e < n_expert_; ++e) {
+                const uint8_t* blob = mapped_blob(l, e);
+                if (!blob) { err = "invalid expert range in the mapped tier"; return false; }
+                offsets[(size_t) l * (size_t) n_expert_ + (size_t) e] = (uint64_t) (blob - base_);
+            }
+        complement_offsets_ = std::move(offsets);
+        complement_host_ = base_;
+        complement_bytes_ = mapped_bytes_;
+        complement_lent_slots_ = lend ? n_slots - lend_from_slot : 0;
+        complement_ready_ = true;
+        return true;
     }
     // The prompt path's lend region: its slots' experts are streamed from here during a prompt and copied back into
     // their slots after it, so the ones that fit next to the free places are kept here too (from the last slot down:
@@ -1416,8 +1433,18 @@ void FileExpertSource::release_complement() {
     complement_ready_ = false;
 }
 
+void FileExpertSource::prefetch_view() const {
+    if (full_view()) platform::advise_willneed(base_, mapped_bytes_);
+}
+
 bool FileExpertSource::finish_complement(bool unbuffered, std::string& err) {
     err.clear();
+    if (full_view()) {
+        basalt::platform::ram_guard_reclaim_view(base_, mapped_bytes_);
+        basalt::log::info("basalt", "FileExpertSource: %.2f GiB read-only expert view (reclaimable)",
+                          (double) mapped_bytes_ / 1073741824.0);
+        return true;
+    }
     const PendingComplement& pc = pending_complement_;
     const std::string& note = pc.note;
     const bool pin = pc.pin;
@@ -1769,6 +1796,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
 }
 
 uint8_t* FileExpertSource::spare_take(int64_t layer, uint64_t& off) {
+    if (full_view()) return nullptr;
     if (!complement_ready_ || layer < 0 || layer >= n_layers_) return nullptr;
     const uint64_t need = layer_blob_bytes_[(size_t) layer];
     size_t pick = spare_free_.size();
@@ -1795,6 +1823,7 @@ bool FileExpertSource::spare_land(int64_t layer, int64_t out, uint64_t off) {
 }
 
 bool FileExpertSource::spare_release(int64_t layer, int64_t in) {
+    if (full_view()) return false;
     if (!complement_ready_ || layer < 0 || in < 0 || layer >= n_layers_ || in >= n_expert_) return false;
     const size_t i = (size_t) layer * (size_t) n_expert_ + (size_t) in;
     if (i >= complement_offsets_.size() || complement_offsets_[i] == kNoComplement) return false;
@@ -1819,6 +1848,7 @@ uint8_t* FileExpertSource::exchange_buffer(int64_t q) const {
 }
 
 bool FileExpertSource::stage_exchange(int64_t layer, int64_t in, int64_t out, int64_t q) {
+    if (full_view()) return false;
     if (!has_resident(layer, in) || has_resident(layer, out) || exchange_buffer(q) == nullptr) return false;
     const uint64_t out_bytes = blob_bytes_at(layer, out);
     if (out_bytes > blob_bytes_at(layer, in)) return false;

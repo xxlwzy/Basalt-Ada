@@ -1,9 +1,13 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
+#include <future>
 
 namespace basalt::models::qwen4exp::generate {
 
 int resident_load(Context& context) {
+    // The source outlives this stack frame. On an early error the future
+    // joins before the model's mapping can be released.
+    std::future<void> prefetch;
     auto& o = *context.o;
     auto& err = *context.err;
     auto& g = *context.g;
@@ -112,7 +116,9 @@ int resident_load(Context& context) {
         const auto& rank = stages.empty() ? profile : profile_all;
         if (o.serve) basalt::platform::stop_memory_watchdog();
         bool resident_ok = src.plan_cache_complement(*context.reads, xcache, err, o.resident_pin, gpu_only, lend_from,
-                                                     resident_headroom, plan_budget, &rank);
+                                                     resident_headroom, plan_budget, &rank, false, context.cached_start);
+        if (resident_ok && src.full_view())
+            prefetch = std::async(std::launch::async, [&src] { src.prefetch_view(); });
         std::string whole_err;
         if (!resident_ok && o.resident_soft) {
             whole_err = err;
@@ -143,13 +149,16 @@ int resident_load(Context& context) {
         if (resident_ok) {
             // the copy is registered with the driver once the pass has filled it, and what it pinned then sizes the loans
             context.after->push_back([&](std::string& e) {
+                if (prefetch.valid()) prefetch.get();
                 if (!src.finish_complement(context.loader->unbuffered(), e)) return false;
                 if (o.serve) basalt::platform::watch_resident_ram(true, src.resident_bytes());
                 basalt::log::info("basalt generate", "resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "
                                      "cache; adaptive swaps %s",
                              (double) src.resident_bytes() / 1073741824.0,
+                             src.full_view() ? "mapped, reclaimable" :
                              src.complement_pinned() ? "page-locked" : src.locked_bytes() > 0 ? "locked" : "pageable",
                              (long long) xcache.resident(),
+                             src.full_view() ? "keep immutable file offsets" :
                              o.adapt_every > 0 && o.adapt_swaps > 0 ? "exchange them with the GPU cache (no file reads)"
                                                                     : "off");
                 measure_pinned_share();   // the loans sized from here on see the pinned complement
