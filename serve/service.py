@@ -281,6 +281,7 @@ class Service:
         self.live_at = 0.0
         # GPU sharing, all off by default: idle unload seconds, min free VRAM to load, a command run before loading
         self.idle_unload_s = 0
+        self._idle_view = None
         self.idle_sleep_s = 0
         self.min_free_vram_mib = 0
         self.before_load = None
@@ -455,6 +456,12 @@ class Service:
     def stop(self):
         """Shutdown has begun: a request still in flight no longer restarts the engine."""
         self.stopping.set()
+        self._release_idle_view()
+
+    def _release_idle_view(self):
+        view, self._idle_view = self._idle_view, None
+        if view is not None:
+            view.close()
 
     def load_progress(self) -> dict | None:
         """The running load: {"kind": "weights" | "wake", and for weights "percent", "gib"} from the engine's log, else None."""
@@ -496,6 +503,7 @@ class Service:
                 self.boot_error = e if isinstance(e, EngineStartError) else EngineStartError(str(e))
             raise
         finally:
+            self._release_idle_view()
             self.loading = False
 
     def _ensure_loaded(self):
@@ -1003,6 +1011,8 @@ class Service:
             self.fifo.release()
             return "busy"
         try:
+            if idle_for is None:
+                self._release_idle_view()
             if not self.engine.alive():
                 return "not loaded"
             with self.status_lock:
@@ -1013,7 +1023,18 @@ class Service:
             if self.external_sleep and getattr(self.engine, "asleep", False) is True:
                 self.engine.discard()                    # its VRAM may now belong to another process
             else:
-                self.engine.unload()
+                # The view must exist before the last engine handle closes. Discard
+                # it on an explicit unload, shutdown, failed stop or the next load.
+                hold = getattr(self.engine, "idle_model_view", None)
+                if idle_for is not None and hold and len(getattr(self, "gpu_indices", None) or [0]) == 1:
+                    self._idle_view = hold()
+                try:
+                    self.engine.unload()
+                except BaseException:
+                    self._release_idle_view()
+                    raise
+                if self.stopping.is_set():
+                    self._release_idle_view()
             if self.vision is not None and hasattr(self.vision, "unload"):
                 self.vision.unload()
             print(f"[server] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''}, the next request loads it", flush=True)

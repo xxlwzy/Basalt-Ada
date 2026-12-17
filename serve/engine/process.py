@@ -53,6 +53,7 @@ import os
 import io
 import json
 import math
+import mmap
 import os
 import queue
 import re
@@ -767,6 +768,21 @@ class ProcessEngine:
         try:
             return self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            return None
+
+    def idle_model_view(self):
+        """Keep the file mapping alive across a process exit without reading or locking pages."""
+        if not lifeline.WINDOWS or not getattr(self, "model_path", None):
+            return None
+        args = self.spawn[1]
+        if ("--resident-cpu-experts" not in args or "--mmap-experts" not in args or
+                "--resident-experts" in args or "--resident-budget-gib" in args):
+            return None
+        try:
+            with open(self.model_path, "rb") as f:
+                return mmap.mmap(f.fileno(), 1, access=mmap.ACCESS_READ)
+        except (OSError, ValueError) as exc:
+            print(f"[server] warning: cannot retain idle model view ({type(exc).__name__})", flush=True)
             return None
 
     def unload(self):

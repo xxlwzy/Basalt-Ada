@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import threading
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -79,6 +80,34 @@ class IdleSleep(unittest.TestCase):
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read().decode())
+
+    def test_idle_unload_holds_only_a_readonly_view_until_restart_or_explicit_release(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("serve.engine.lifeline.WINDOWS", True):
+            path = Path(tmp) / "model.basalt"
+            path.write_bytes(b"abcd")
+            self.engine.model_path = str(path)
+            self.engine.spawn = ("unused", ["--mmap-experts", "--resident-cpu-experts"])
+            self.svc.started_at = 0
+            self.assertEqual(self.svc.unload(idle_for=1), "unloaded")
+            view = self.svc._idle_view
+            self.assertEqual(view[:], b"a")
+            with self.assertRaises(TypeError):
+                view[0] = 1
+            with mock.patch.object(self.engine, "alive", return_value=False):
+                self.assertEqual(self.svc.unload(idle_for=1), "not loaded")
+                self.assertFalse(view.closed)
+                self.assertEqual(self.svc.unload(), "not loaded")
+                self.assertTrue(view.closed)
+            self.assertEqual(self.svc.unload(idle_for=1), "unloaded")
+            view = self.svc._idle_view
+            with mock.patch.object(self.svc, "loaded", return_value=False), mock.patch.object(
+                    self.svc, "_ensure_loaded", side_effect=RuntimeError("failed")):
+                with self.assertRaises(RuntimeError):
+                    self.svc.ensure_loaded()
+            self.assertTrue(view.closed)
+            path.unlink()
+            self.assertEqual(self.svc.unload(idle_for=1), "unloaded")
+            self.assertIsNone(self.svc._idle_view)
 
     def test_sleeps_when_idle_and_the_next_request_wakes_it(self):
         self.assertIn(self.chat()["choices"][0]["finish_reason"], ("stop", "length"))
