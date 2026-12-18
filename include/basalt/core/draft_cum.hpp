@@ -10,6 +10,7 @@
 
 #include "basalt/core/diag.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #if defined(__CUDACC__)
@@ -136,6 +137,7 @@ struct DraftRuleAdapt {
     float attempts[kDraftRuleMax] = {}, accepts[kDraftRuleMax] = {};
     double ms[kDraftRuleMax + 2] = {}, n[kDraftRuleMax + 2] = {};
     int warm[kDraftRuleMax + 2] = {};
+    double recent[kDraftRuleMax + 2][2] = {};
     float top1 = -1.0f;   ///< the target's probability of its own pick after a window without drafts (< 0: none)
     bool use_top1 = false;
 
@@ -150,11 +152,18 @@ struct DraftRuleAdapt {
         }
     }
     void observe_ms(int t, double round_ms) {
-        if (t < 0 || t > kDraftRuleMax + 1 || !(round_ms > 0.0)) return;   // t 0: a round that made no drafts
+        if (t < 0 || t > kDraftRuleMax + 1 || !(round_ms > 0.0) || !std::isfinite(round_ms)) return;   // t 0: a round that made no drafts
         if (warm[t] < 2) { ++warm[t]; return; }   // a size's first rounds capture its graphs
+        // Filter isolated stalls within each width. A fixed latency ceiling censors the wider windows.
+        auto& last = recent[t];
+        const double lo = std::min(last[0], last[1]), hi = std::max(last[0], last[1]);
+        const double median = std::max(lo, std::min(hi, round_ms));
+        last[0] = last[1];
+        last[1] = round_ms;
+        if (lo == 0.0) return;   // two post-capture samples seed the rolling median
         constexpr double kA = 0.1, kDecay = 0.995;
         for (int k = 0; k <= kDraftRuleMax + 1; ++k) n[k] *= kDecay;   // sizes not taken lately weigh less
-        ms[t] = n[t] < 0.5 ? round_ms : (1.0 - kA) * ms[t] + kA * round_ms;
+        ms[t] = n[t] < 0.5 ? median : (1.0 - kA) * ms[t] + kA * median;
         n[t] += 1.0;
     }
     /// A weighted line through the sizes' measured times: the round time is close to linear in the rows, and a size

@@ -104,6 +104,7 @@ void QfnEngine::solo_leave(std::string& e) {
     }
     (void) ver.bind_session(&ss, e);
     if (mtp_on) mtp.set_ple_session(&ss);
+    solo_dpos_ = -1;   // do not time across a change of session
     solo_bound_ = nullptr;
     solo_b_ = -1;
     solo_drawn_n_ = 0;
@@ -252,8 +253,12 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
         // window's rows (timed from window start to window start, a window's drafts would price the one before it)
         const auto now = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(now - solo_w0_).count();
-        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 50.0)
-            solo_rule_.observe_ms(solo_skipped_ ? 0 : solo_T_, ms);
+        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0) {
+            const int width = solo_skipped_ ? 0 : solo_T_;
+            solo_rule_.observe_ms(width, ms);
+            if (basalt::core::diagnostics().decode_timing)
+                basalt::log::info("basalt draft cost", "width %d round %.3f ms", width, ms);
+        }
         solo_w0_ = now;
         solo_dpos_ = pos;
         solo_rule_.fill(solo_rule_now_);

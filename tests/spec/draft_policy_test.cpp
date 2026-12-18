@@ -17,7 +17,9 @@
 // A drafter with stated chances against a lookup proposal (choose_window):
 //  12. no proposal keeps the drafter's window; a long, reliable copy takes a wider window than confident drafts would;
 //  13. a short copy that keeps failing loses to confident drafts; windows past 8 rows stay within the cap.
+#include "basalt/core/draft_cum.hpp"
 #include "basalt/spec/draft_policy.hpp"
+#include <limits>
 
 #include <cstdio>
 #include <random>
@@ -247,6 +249,25 @@ int run_draft_policy_test() {
                   p.cost_ms(8) < p.cost_ms(1) * 1.25,
               "observe_cost: learns flat resident cost curve across early windows");
         check(p.chance_rate(0.05f) == q0, "observe_cost: leaves drafter confidence bins untouched");
+    }
+    {
+        // Wide windows may be consistently slow. An isolated stall is not a new cost curve.
+        basalt::core::DraftRuleAdapt rule;
+        for (int i = 0; i < 6; ++i) {
+            rule.observe_ms(1, 20.0);
+            rule.observe_ms(8, 65.0);
+        }
+        check(std::abs(rule.cost(8) - 65.0) < 0.01, "slow windows enter the cost estimate");
+        rule.observe_ms(8, std::numeric_limits<double>::infinity());
+        rule.observe_ms(8, 1500.0);
+        rule.observe_ms(8, 65.0);
+        check(std::abs(rule.cost(8) - 65.0) < 0.01, "one pause and invalid samples do not distort the estimate");
+        for (int i = 0; i < 40; ++i) {
+            rule.observe_ms(1, 20.0);
+            rule.observe_ms(8, 90.0);
+        }
+        check(rule.cost(8) > 88.0 && rule.cost(8) <= 90.01 && std::abs(rule.cost(1) - 20.0) < 0.01,
+              "sustained higher cost is learned independently for each width");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
