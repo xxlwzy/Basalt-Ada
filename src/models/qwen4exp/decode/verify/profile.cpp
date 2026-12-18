@@ -257,6 +257,9 @@ void Verifier::collect_profile() {
     const auto gap = [](unsigned long long to, unsigned long long from) {
         return (from != 0 && to != 0 && to >= from) ? (double) (to - from) : 0.0;
     };
+    // A single-card solo window never advances the batch reporter. Keep its own deltas
+    // until all stamps (including the optional split of hc-read0) have been accounted for.
+    double stage[2][kProfPer] = {};
     for (int64_t l = 0; l < L; ++l) {
         const int64_t phys_l = la.loaded() ? la.step(l).phys_layer : l;
         const int kind = is_qsa_layer(g, phys_l) ? 1 : 0;
@@ -264,19 +267,36 @@ void Verifier::collect_profile() {
         for (int i = 1; i <= 24; ++i) {
             const unsigned long long x = at(l, i);
             if (x == 0 || x < prev) continue;
-            prof_sum_[kind][i] += (double) (x - prev);
+            stage[kind][i] += (double) (x - prev);
             prev = x;
         }
-        if (l + 1 < L) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
+        if (l + 1 < L) stage[kind][25] += gap(at(l + 1, 0), at(l, 24));
         const double dn = gap(at(l, 27), at(l, 0)), dd = gap(at(l, 28), at(l, 27)), du = gap(at(l, 1), at(l, 28));
         if (dn > 0 && dd > 0 && du > 0) {   // the split exists: show it split, not twice
-            prof_sum_[kind][27] += dn;      // hc-read0: norm
-            prof_sum_[kind][28] += dd;      //           down
-            prof_sum_[kind][29] += du;      //           up (through both halves, as before)
-            prof_sum_[kind][1] -= gap(at(l, 1), at(l, 0));   // (hc-read0 shown split)
+            stage[kind][27] += dn;      // hc-read0: norm
+            stage[kind][28] += dd;      //           down
+            stage[kind][29] += du;      //           up (through both halves, as before)
+            stage[kind][1] -= gap(at(l, 1), at(l, 0));   // (hc-read0 shown split)
         }
     }
-    prof_sum_[0][26] += gap(at(L, 1), at(L, 0));
+    stage[0][26] += gap(at(L, 1), at(L, 0));
+    for (int kind = 0; kind < 2; ++kind)
+        for (int i = 0; i < kProfPer; ++i) prof_sum_[kind][i] += stage[kind][i];
+    if (L > 0 && !last_batch_ && lb_ == 0 && le_ == g.n_layers && next_ == nullptr) {
+        const auto us = [&](int i) { return (stage[0][i] + stage[1][i]) / 1000.0; };
+        const auto span = [&](int first, int last) {
+            double t = 0;
+            for (int i = first; i <= last; ++i) t += us(i);
+            return t;
+        };
+        // CPU completion may be polled inside combine. The wait stamp is separate with --wait-stats.
+        basalt::log::info("basalt solo GPU", "us width %d span %.2f hc0 %.2f qkv %.2f gdn %.2f kvq %.2f "
+                          "attention %.2f out %.2f router %.2f shared %.2f waitA %.2f hits %.2f waitB %.2f "
+                          "pcie %.2f waitCPU %.2f combine %.2f gap %.2f head %.2f",
+                          (int) last_t_, gap(at(L, 1), at(0, 0)) / 1000.0, us(1) + span(27, 29), us(2),
+                          span(3, 6), span(7, 10), span(11, 15), us(16), us(17), us(18), us(19), us(20),
+                          us(21), us(22), us(23), us(24), us(25) + gap(at(L, 0), at(L - 1, 24)) / 1000.0, us(26));
+    }
     prof_graph0_ += gap(at(0, 0), at(L, 2));
     DecodeGaps& dg = decode_gaps();
     if (dg.draft_end != 0 && at(0, 0) > dg.draft_end) {
